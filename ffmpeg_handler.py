@@ -95,6 +95,60 @@ def get_ffprobe_path() -> str:
 class FFmpegHandler:
     """Builds and executes FFmpeg / FFprobe commands."""
 
+    # Cache for auto-detected non-transparent crop of image logos:
+    # (abs_path, mtime_ns, size) -> "crop=w:h:x:y," or ""
+    _logo_crop_cache: dict[tuple[str, int, int], str] = {}
+    _logo_crop_lock = threading.Lock()
+
+    def _detect_logo_crop(self, path: str) -> str:
+        """
+        Detect non-transparent bounding box of an image logo using FFmpeg
+        ``alphaextract + cropdetect`` so transparent margins don't shift
+        corner placement. Returns ``"crop=w:h:x:y,"`` or ``""`` on fallback.
+        """
+        try:
+            p = Path(path).resolve()
+            st = p.stat()
+            cache_key = (str(p), st.st_mtime_ns, st.st_size)
+        except OSError:
+            return ""
+
+        with self._logo_crop_lock:
+            if cache_key in self._logo_crop_cache:
+                return self._logo_crop_cache[cache_key]
+
+        crop_filter = ""
+        try:
+            cmd = [
+                get_ffmpeg_path(), "-v", "info",
+                "-i", str(p),
+                "-vf", "format=rgba,alphaextract,cropdetect=limit=1:round=2:skip=0",
+                "-frames:v", "1",
+                "-f", "null", "-",
+            ]
+            result = subprocess.run(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                creationflags=_CREATION_FLAGS,
+            )
+            matches = re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", result.stderr or "")
+            if matches:
+                w, h, x, y = (int(v) for v in matches[-1])
+                if w > 0 and h > 0:
+                    crop_filter = f"crop={w}:{h}:{x}:{y},"
+        except Exception:
+            crop_filter = ""
+
+        with self._logo_crop_lock:
+            self._logo_crop_cache[cache_key] = crop_filter
+        return crop_filter
+
     # ------------------------------------------------------------------
     # Probing
     # ------------------------------------------------------------------
@@ -475,8 +529,9 @@ class FFmpegHandler:
                         f"colorchannelmixer=aa={logo_opacity:.2f}[{logo_lbl}]"
                     )
                 else:
+                    crop_filter = self._detect_logo_crop(str(logo["path"]))
                     filters.append(
-                        f"[{li}:v]format=rgba,"
+                        f"[{li}:v]format=rgba,{crop_filter}"
                         f"scale={logo_w}:-1,{rotate_filter}"
                         f"colorchannelmixer=aa={logo_opacity:.2f}[{logo_lbl}]"
                     )

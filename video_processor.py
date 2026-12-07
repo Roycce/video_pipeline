@@ -123,6 +123,7 @@ class VideoProcessor:
         output_dir.mkdir(parents=True, exist_ok=True)
 
         stem = Path(stream_path).stem
+        skip_existing = settings.get("skip_existing_parts", True)
         max_workers = max(1, int(settings.get("parallel_workers", 2)))
         _log(f"  Режим кодирования: {max_workers} параллельных поток{'а' if max_workers < 5 else 'ов'}")
 
@@ -147,6 +148,17 @@ class VideoProcessor:
 
             part_num = seg_idx + 1
             out_path = output_dir / f"{stem}_part{part_num:02d}.mp4"
+            tmp_path = output_dir / f"{stem}_part{part_num:02d}.tmp.mp4"
+
+            if skip_existing and self._is_valid_output(out_path):
+                with lock:
+                    progress_state[seg_idx]["pct"] = 100.0
+                    progress_state[seg_idx]["speed"] = 0.0
+                _report_progress(seg_idx)
+                _log(f"  ⏭ Часть {part_num}/{n_segments} уже готова — пропуск ({out_path.name})")
+                return
+
+            tmp_path.unlink(missing_ok=True)
             _log(f"▶ Сегмент {part_num}/{n_segments}  "
                  f"[{self._fmt_time(start)} → {self._fmt_time(start + dur)}]")
 
@@ -154,7 +166,7 @@ class VideoProcessor:
 
             proc_cmd = self._ffmpeg.build_processing_command(
                 segment_path=str(stream_path),
-                output_path=str(out_path),
+                output_path=str(tmp_path),
                 settings=settings,
                 intro_path=intro_path,
                 outro_path=outro_path,
@@ -184,9 +196,10 @@ class VideoProcessor:
                     cancel_event=cancel_event,
                     abort_event=abort,
                 )
+                tmp_path.replace(out_path)
             except BaseException:
-                # remove the half-written file (cancel or error)
-                out_path.unlink(missing_ok=True)
+                # remove only the half-written temp file; keep intact finished parts
+                tmp_path.unlink(missing_ok=True)
                 raise
 
             with lock:
@@ -225,6 +238,16 @@ class VideoProcessor:
 
         _log(f"✅ {Path(stream_path).name} — обработка завершена "
              f"({n_segments} частей)")
+
+    def _is_valid_output(self, path: Path) -> bool:
+        """Return True if *path* is an existing, non-empty, probeable video file."""
+        try:
+            if not path.is_file() or path.stat().st_size < 1024:
+                return False
+            info = self._ffmpeg.probe_video(path)
+            return info.get("duration", 0) > 0 and info.get("width", 0) > 0
+        except Exception:
+            return False
 
     # ------------------------------------------------------------------
     # Helpers

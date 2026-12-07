@@ -6,6 +6,7 @@ Main application window and widgets using PySide6.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -515,6 +516,7 @@ class MainWindow(QMainWindow):
         self._apply_values_to_ui(self.settings.get_all())
         self._connect_ui_to_settings()
         self._update_preset_dirty()
+        self._load_queue_state()
 
         self.encoders_detected.connect(self._on_encoders_detected)
         self._detect_gpu_encoders()
@@ -707,6 +709,10 @@ class MainWindow(QMainWindow):
         self.rb_out_near.toggled.connect(self._on_output_mode_changed)
         self.out_path.pathChanged.connect(self._on_output_path_picked)
         layout.addWidget(out_group)
+
+        self.chk_skip_existing = QCheckBox("Пропускать уже готовые части (продолжать с места остановки)")
+        self.chk_skip_existing.setChecked(True)
+        layout.addWidget(self.chk_skip_existing)
 
         layout.addStretch()
         return widget
@@ -1093,6 +1099,8 @@ class MainWindow(QMainWindow):
                 self.rb_out_near.setChecked(True)
                 self.out_path.set_path("")
             self._on_output_mode_changed()
+            if "skip_existing_parts" in data:
+                self.chk_skip_existing.setChecked(bool(data.get("skip_existing_parts", True)))
 
             # Intro / outro
             self.chk_intro.setChecked(data.get("intro_enabled", False))
@@ -1151,6 +1159,7 @@ class MainWindow(QMainWindow):
         return {
             "segment_duration_min": dur if dur is not None else self.spin_duration.value(),
             "output_subfolder": output_sub,
+            "skip_existing_parts": self.chk_skip_existing.isChecked(),
             "intro_enabled": self.chk_intro.isChecked(),
             "outro_enabled": self.chk_outro.isChecked(),
             "intro_path": self.intro_path.path(),
@@ -1191,7 +1200,7 @@ class MainWindow(QMainWindow):
                      self.vk_delay_spin, self.vk_max_spin):
             spin.valueChanged.connect(save)
         for chk in (self.chk_intro, self.chk_outro, self.chk_logo, self.chk_shorts,
-                    self.chk_sound, self.rb_out_near):
+                    self.chk_sound, self.rb_out_near, self.chk_skip_existing):
             chk.toggled.connect(save)
         for pf in (self.intro_path, self.outro_path, self.out_path, self.vk_folder, self.vk_titles):
             pf.pathChanged.connect(save)
@@ -1559,6 +1568,7 @@ class MainWindow(QMainWindow):
         elif paths:
             self._log_message("Видеофайлы не найдены. Поддерживаются: " + ", ".join(VIDEO_EXTS))
         self._update_queue_summary()
+        self._save_queue_state()
 
     def action_add_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Добавить видео", "", VIDEO_FILTER)
@@ -1641,6 +1651,7 @@ class MainWindow(QMainWindow):
             self.table.removeRow(r)
         self._update_queue_summary()
         self._update_queue_buttons()
+        self._save_queue_state()
 
     def action_clear_files(self):
         if self.queue_manager.task_count() == 0:
@@ -1654,6 +1665,7 @@ class MainWindow(QMainWindow):
         self.progress_overall.setValue(0)
         self.lbl_eta.setText("")
         self._update_queue_summary()
+        self._save_queue_state()
 
     # ------------------------------------------------------------------
     # Output folder
@@ -1839,6 +1851,7 @@ class MainWindow(QMainWindow):
 
     def _on_task_completed(self, task_idx: int, success: bool, msg: str):
         self._refresh_row(task_idx)
+        self._save_queue_state()
         if not success and msg != "Отменено":
             tasks = self.queue_manager.get_tasks()
             name = tasks[task_idx].filename if task_idx < len(tasks) else f"№{task_idx + 1}"
@@ -1856,6 +1869,7 @@ class MainWindow(QMainWindow):
         for r in range(len(tasks)):
             self._refresh_row(r)
         self._update_queue_summary()
+        self._save_queue_state()
         if not errors and not self._stop_requested:
             self.progress_overall.setValue(100)
 
@@ -2062,6 +2076,63 @@ class MainWindow(QMainWindow):
             total = sum(self._v_split.sizes())
             self._v_split.setSizes([max(200, total - 130), 130])
 
+    def _queue_state_path(self) -> Path:
+        return self.settings.path.parent / "queue_state.json"
+
+    def _save_queue_state(self) -> None:
+        """Persist current queue file paths and statuses so restarts don't lose the list."""
+        items = [
+            {
+                "path": t.file_path,
+                "status": t.status.name,
+                "duration": t.duration,
+                "num_segments": t.num_segments,
+            }
+            for t in self.queue_manager.get_tasks()
+        ]
+        try:
+            p = self._queue_state_path()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with open(p, "w", encoding="utf-8") as fh:
+                json.dump(items, fh, indent=2, ensure_ascii=False)
+        except OSError:
+            pass
+
+    def _load_queue_state(self) -> None:
+        """Restore saved queue list on startup."""
+        p = self._queue_state_path()
+        if not p.is_file():
+            return
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                items = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(items, list):
+            return
+
+        restored = 0
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            path = item.get("path", "")
+            if not path or not Path(path).is_file():
+                continue
+            self._add_file_to_queue(path)
+            tasks = self.queue_manager.get_tasks()
+            t = tasks[-1]
+            t.duration = float(item.get("duration") or 0.0)
+            t.num_segments = int(item.get("num_segments") or 0)
+            if item.get("status") == TaskStatus.DONE.name:
+                t.status = TaskStatus.DONE
+                t.progress = 100.0
+            self._refresh_row(len(tasks) - 1)
+            restored += 1
+
+        if restored:
+            self._update_queue_summary()
+            self._update_queue_buttons()
+
     def closeEvent(self, event):
         processing = self._running and self.queue_manager.isRunning()
         uploading = bool(self._vk_uploader and self._vk_uploader.isRunning())
@@ -2097,4 +2168,5 @@ class MainWindow(QMainWindow):
                     self._vk_uploader.wait(5000)
             finally:
                 QApplication.restoreOverrideCursor()
+        self._save_queue_state()
         event.accept()

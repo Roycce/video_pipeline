@@ -41,6 +41,7 @@ DEFAULT_SETTINGS = {
     # --- Output ---
     "output_subfolder": "output",
     "parallel_workers": 2,              # 1 (последовательно), 2 (рекомендуется для GPU), 3, etc.
+    "skip_existing_parts": True,        # пропускать уже готовые части при повторном запуске
 
     # --- Shorts ---
     "shorts_enabled": False,

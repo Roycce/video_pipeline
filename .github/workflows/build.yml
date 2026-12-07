@@ -43,6 +43,89 @@ jobs:
         run: pyinstaller --onefile --windowed --name StreamAutoCutter --icon icon.ico --version-file file_version_info.txt --add-binary "ffmpeg.exe;." --add-binary "ffprobe.exe;." --add-data "icon.png;." main.py
         shell: cmd
 
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: dist/StreamAutoCutter.exe
+
+  build-macos:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Setup FFmpeg & FFprobe
+        uses: AnimMouse/setup-ffmpeg@v1
+
+      - name: Prepare FFmpeg binaries and macOS icon
+        run: |
+          cp "$(which ffmpeg)" ./ffmpeg
+          cp "$(which ffprobe)" ./ffprobe
+          chmod +x ./ffmpeg ./ffprobe
+
+          mkdir -p icon.iconset
+          sips -z 16 16     icon.png --out icon.iconset/icon_16x16.png
+          sips -z 32 32     icon.png --out icon.iconset/icon_16x16@2x.png
+          sips -z 32 32     icon.png --out icon.iconset/icon_32x32.png
+          sips -z 64 64     icon.png --out icon.iconset/icon_32x32@2x.png
+          sips -z 128 128   icon.png --out icon.iconset/icon_128x128.png
+          sips -z 256 256   icon.png --out icon.iconset/icon_128x128@2x.png
+          sips -z 256 256   icon.png --out icon.iconset/icon_256x256.png
+          sips -z 512 512   icon.png --out icon.iconset/icon_256x256@2x.png
+          sips -z 512 512   icon.png --out icon.iconset/icon_512x512.png
+          sips -z 1024 1024 icon.png --out icon.iconset/icon_512x512@2x.png
+          iconutil -c icns icon.iconset -o icon.icns
+          rm -rf icon.iconset
+
+      - name: Build .app bundle with PyInstaller
+        run: |
+          pyinstaller --windowed --onedir --name StreamAutoCutter \
+            --icon icon.icns \
+            --add-binary "ffmpeg:." \
+            --add-binary "ffprobe:." \
+            --add-data "icon.png:." \
+            main.py
+
+      - name: Package .dmg
+        run: |
+          mkdir -p dmg_staging
+          cp -R dist/StreamAutoCutter.app dmg_staging/
+          ln -s /Applications dmg_staging/Applications
+          hdiutil create -volname "StreamAutoCutter" \
+            -srcfolder dmg_staging \
+            -ov -format UDZO \
+            dist/StreamAutoCutter-macOS-arm64.dmg
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-build
+          path: dist/StreamAutoCutter-macOS-arm64.dmg
+
+  release:
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -51,55 +134,30 @@ jobs:
           body: |
             ## Stream Auto Cutter ${{ github.ref_name }}
 
-            ### Что нового в v3.1.0
+            [![Download for Windows](https://img.shields.io/badge/Скачать_для_Windows-StreamAutoCutter.exe-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/StreamAutoCutter.exe)
+            [![Download for macOS](https://img.shields.io/badge/Скачать_для_macOS-Apple_Silicon_.dmg-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/StreamAutoCutter-macOS-arm64.dmg)
 
-            Большое обновление интерфейса: всё стало понятнее, а частые ошибки ловятся до запуска.
+            | Платформа | Файл | Требования | Установка |
+            | :--- | :--- | :--- | :--- |
+            | **Windows** | `StreamAutoCutter.exe` | Windows 10 / 11 (x64) | Скачай и запускай — FFmpeg уже внутри |
+            | **macOS** | `StreamAutoCutter-macOS-arm64.dmg` | macOS (Apple Silicon M1–M4) | Перетащи в **Программы** |
 
-            #### 🧭 Понятнее
-            - Человеческие подписи вместо технических («Вверху справа», «1080p», «NVIDIA — H.264»)
-            - Подсказки при наведении и короткие пояснения у всех настроек
-            - Выключенные функции (интро, логотип, звук, Shorts) отображаются серыми
-            - Длинные пути сокращаются, отсутствующие файлы подсвечиваются красным, есть кнопка сброса ✕
-            - «Прозрачность» логотипа переименована в «Видимость» (100% — полностью виден)
-            - Стандартные кнопки на русском
+            ### ✨ Что нового
 
-            #### 📂 Результат
-            - Можно выбрать папку для сохранения (или как раньше — подпапка output рядом с видео)
-            - Кнопка «Папка с результатом»
-            - Итоговое окно: сколько файлов и частей готово, за сколько времени, какие ошибки
-            - Цветные статусы в очереди, причина ошибки — при наведении на строку
-            - Прогресс по каждому файлу: «часть 2/5 • 43%»
+            - **🍏 Сборка под macOS (Apple Silicon)** — полноценный `.dmg` со встроенным FFmpeg и аппаратным ускорением VideoToolbox.
+            - **⏭ Продолжение с места остановки (докачка)** — если нажать «Стоп» или закрыть программу, готовые части больше не перезаписываются; при следующем запуске обработка продолжится сразу с недостающей части.
+            - **🛡 Атомарная запись частей** — рендер идёт во временный `.tmp.mp4` и переименовывается только после 100% завершения, чтобы на диске никогда не оставались битые файлы.
+            - **📋 Автосохранение очереди** — список файлов и статусы сохраняются между перезапусками программы.
+            - **✂️ Автообрезка прозрачных полей у логотипов** — PNG-логотипы с пустыми отступами вокруг картинки автоматически выравниваются точно по углам.
 
-            #### 🛡 Меньше ошибок
-            - Недоступные на компьютере кодеки нельзя выбрать; если сохранён неработающий — выбирается рабочий автоматически
-            - Проверка настроек перед стартом: не выбран файл интро/логотипа/звука, файл удалён и т.п.
-            - Закрытие окна во время работы спрашивает подтверждение и корректно останавливает FFmpeg
-            - После «Стоп» повторный «Старт» снова берёт отменённые и упавшие файлы
-            - Если папка программы недоступна для записи, настройки и лог сохраняются в домашнюю папку
+            > [!NOTE]
+            > **Первый запуск на macOS:** так как приложение не подписано платным сертификатом Apple Developer, при первом открытии нажми на него **правой кнопкой мыши → «Открыть»** (или выполни в терминале `xattr -cr /Applications/StreamAutoCutter.app`).
 
-            #### 📥 Очередь
-            - Перетаскивание целых папок, файлы сортируются по номеру
-            - Дубликаты не добавляются, удаление клавишей Delete
-            - Поддержка .flv, .ts, .avi, .webm
-
-            #### 📤 ВКонтакте
-            - Сразу видно, сколько видео и названий найдено; предупреждение, если количество не совпадает
-            - ID группы можно вводить как 123, club123 или ссылкой
-            - Кнопки «показать токен» и «что такое токен»
-            - Загрузку в ВК можно запускать во время нарезки
-
-            #### 🎛 Пресеты
-            - Звёздочка * у пресета, если настройки изменены и не сохранены
-            - Вопрос перед перезаписью существующего пресета
-
-            ### Установка
-            1. Скачай `StreamAutoCutter.exe`
-            2. Запускай — FFmpeg внутри, ничего не нужно устанавливать!
-            3. При обновлении — просто замени `.exe`, настройки сохранятся
-
-            > Требует Windows 10/11 x64
-
-          files: dist/StreamAutoCutter.exe
+            > [!TIP]
+            > При обновлении достаточно заменить программу — все настройки, пресеты и очередь сохранятся.
+          files: |
+            artifacts/windows-build/StreamAutoCutter.exe
+            artifacts/macos-build/StreamAutoCutter-macOS-arm64.dmg
           draft: false
           prerelease: false
         env:
