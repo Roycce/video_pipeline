@@ -67,14 +67,16 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
-      - name: Setup FFmpeg & FFprobe
-        uses: AnimMouse/setup-ffmpeg@v1
-
-      - name: Prepare FFmpeg binaries and macOS icon
+      - name: Download FFmpeg & FFprobe and prepare macOS icon
         run: |
-          cp "$(which ffmpeg)" ./ffmpeg
-          cp "$(which ffprobe)" ./ffprobe
+          curl -fSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/snapshot/ffmpeg.zip" -o ffmpeg.zip
+          curl -fSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/snapshot/ffprobe.zip" -o ffprobe.zip
+          unzip -o -j ffmpeg.zip -d .
+          unzip -o -j ffprobe.zip -d .
+          rm -f ffmpeg.zip ffprobe.zip
           chmod +x ./ffmpeg ./ffprobe
+          ./ffmpeg -version | head -n 2
+          ./ffprobe -version | head -n 2
 
           mkdir -p icon.iconset
           sips -z 16 16     icon.png --out icon.iconset/icon_16x16.png
